@@ -1,0 +1,22 @@
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editors
+.vscode/
+.idea/
+*.swp
+
+# Packaged extension and signing key
+*.crx
+*.pem
+*.zip
+
+# Dependencies and logs
+node_modules/
+*.log
+
+# Local environment files
+.env
+.env.*
