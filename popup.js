@@ -1,10 +1,12 @@
 let currentIndex = 0;
 let payloadsWithTime = [];
 let renderId = 0;  // Identifies the latest render, since decoding is asynchronous
+let currentXml = null;  // The displayed message exactly as sent, or null if there is none
 let list;  // Declare globally so all functions can access it
 
 function prettyPrintXml(xml) {
   const PADDING = '  ';
+  const MAX_INDENT = 50;  // Keeps deeply nested input from growing without bound
   const reg = /(>)(<)(\/*)/g;
   let xmlFormatted = '';
   let pad = 0;
@@ -12,35 +14,19 @@ function prettyPrintXml(xml) {
   xml = xml.replace(reg, '$1\r\n$2$3');
   xml.split('\r\n').forEach((node) => {
     let indent = 0;
-    if (node.match(/.+<\/\w[^>]*>$/)) indent = 0;
+    // Look for a closing tag only after the last inner ">", which stays fast on very long lines.
+    const tailStart = node.lastIndexOf('>', node.length - 2) + 1;
+    const closeTag = tailStart + node.slice(tailStart).search(/<\/\w/);
+    if (node.endsWith('>') && closeTag > 0 && closeTag >= tailStart) indent = 0;
     else if (node.match(/^<\/\w/)) pad = Math.max(pad - 1, 0);
     else if (node.match(/^<\w[^>]*[^\/]>.*$/)) indent = 1;
 
-    const padding = PADDING.repeat(pad);
+    const padding = PADDING.repeat(Math.min(pad, MAX_INDENT));
     xmlFormatted += padding + node + '\r\n';
     pad += indent;
   });
 
   return xmlFormatted.trim();
-}
-
-async function decodeSaml(b64) {
-  try {
-    // An unescaped "+" in a URL is read as a space, so restore it before decoding.
-    const binary = atob(b64.replace(/ /g, '+'));
-    let bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-    let xml = new TextDecoder().decode(bytes);
-
-    // Messages sent in a URL (HTTP-Redirect binding) are DEFLATE-compressed; POSTed ones are plain XML.
-    if (!xml.trimStart().startsWith('<')) {
-      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-      xml = await new Response(stream).text();
-    }
-
-    return prettyPrintXml(xml);
-  } catch (e) {
-    return "Failed to decode SAML: " + e.message;
-  }
 }
 
 function updatePayloadList() {
@@ -61,7 +47,7 @@ function updatePayloadList() {
         currentIndex = index;
         renderCurrent();
       });
-      list.appendChild(item);
+      list.prepend(item);  // Newest first
     });
     renderCurrent();
   });
@@ -76,11 +62,19 @@ async function renderCurrent() {
 
   if (payloadsWithTime.length > 0) {
     const { payload, time } = payloadsWithTime[currentIndex];
-    const decoded = await decodeSaml(payload);
+    let xml = null;
+    let text;
+    try {
+      xml = await decodeSaml(payload);
+      text = prettyPrintXml(xml);
+    } catch (e) {
+      text = "Failed to decode SAML: " + e.message;
+    }
     if (thisRender !== renderId) return;  // Another capture was selected meanwhile
 
     timestampDiv.textContent = `Captured at: ${time}`;
-    payloadDiv.textContent = decoded;
+    payloadDiv.textContent = text;
+    currentXml = xml;
     currentLabel.textContent = `Payload ${currentIndex + 1} @ ${time}`;
 
     nextBtn.disabled = payloadsWithTime.length <= 1;
@@ -88,10 +82,20 @@ async function renderCurrent() {
   } else {
     timestampDiv.textContent = "No captures yet.";
     payloadDiv.textContent = "Waiting for captures...";
+    currentXml = null;
     nextBtn.disabled = true;
     nextBtn.textContent = "No Captures";
     currentLabel.textContent = "";
   }
+
+  document.getElementById("copyXmlBtn").disabled = currentXml === null;
+  document.getElementById("copyOriginalBtn").disabled = payloadsWithTime.length === 0;
+}
+
+function copyText(text) {
+  navigator.clipboard.writeText(text).catch((err) => {
+    console.error("Failed to copy:", err);
+  });
 }
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -99,11 +103,10 @@ document.addEventListener("DOMContentLoaded", () => {
   const clearBtn = document.getElementById("clearBtn");
 
   clearBtn.addEventListener("click", () => {
-    chrome.storage.session.set({ samlPayloadsWithTime: [] }, () => {
-      payloadsWithTime = [];
-      currentIndex = 0;
-      list.innerHTML = '';
-      renderCurrent();
+    // The background script clears storage, so a save in progress can't undo it.
+    chrome.runtime.sendMessage({ type: "clearCaptures" }, () => {
+      if (chrome.runtime.lastError) console.error("Failed to clear:", chrome.runtime.lastError.message);
+      updatePayloadList();
     });
   });
 
@@ -127,12 +130,12 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("payload").classList.toggle('expanded');
   });
 
-  document.getElementById("copyBtn").addEventListener("click", () => {
-    const payloadText = document.getElementById("payload").textContent;
-    navigator.clipboard.writeText(payloadText).then(() => {
-      console.log("Payload copied to clipboard.");
-    }).catch(err => {
-      console.error("Failed to copy payload:", err);
-    });
+  // The displayed XML is reformatted, which would break its signature, so copy what was sent.
+  document.getElementById("copyXmlBtn").addEventListener("click", () => {
+    if (currentXml !== null) copyText(currentXml);
+  });
+
+  document.getElementById("copyOriginalBtn").addEventListener("click", () => {
+    if (payloadsWithTime.length > 0) copyText(payloadsWithTime[currentIndex].payload);
   });
 });

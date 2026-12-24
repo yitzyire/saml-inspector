@@ -1,16 +1,54 @@
+importScripts("saml.js");
+
 const MAX_CAPTURES = 50;
+const SAML_FIELDS = ["SAMLRequest", "SAMLResponse"];
 
-// Saves run one at a time so that simultaneous captures don't overwrite each other.
-let saveQueue = Promise.resolve();
+// Storage changes run one at a time so that they don't overwrite each other.
+let storageQueue = Promise.resolve();
 
-function saveCapture(entry) {
-  saveQueue = saveQueue
-    .then(async () => {
-      const { samlPayloadsWithTime } = await chrome.storage.session.get({ samlPayloadsWithTime: [] });
-      const updated = samlPayloadsWithTime.concat([entry]).slice(-MAX_CAPTURES);
+function enqueue(task) {
+  const result = storageQueue.then(task);
+  storageQueue = result.catch(() => {});
+  return result;
+}
+
+async function saveCapture(entry) {
+  // Skip anything that isn't SAML, so other sites' data can't push out real captures.
+  if (!isSamlXml(await decodeSaml(entry.payload))) return;
+
+  const { samlPayloadsWithTime } = await chrome.storage.session.get({ samlPayloadsWithTime: [] });
+  let updated = samlPayloadsWithTime.concat([entry]).slice(-MAX_CAPTURES);
+
+  while (true) {
+    try {
       await chrome.storage.session.set({ samlPayloadsWithTime: updated });
-    })
-    .catch((err) => console.error("Failed to save SAML capture:", err));
+      return;
+    } catch (err) {
+      // Most likely over the storage quota: drop the oldest capture and try again.
+      if (updated.length <= 1) throw err;
+      updated = updated.slice(1);
+    }
+  }
+}
+
+function isFilled(value) {
+  return typeof value === "string" && value !== "";
+}
+
+function findPayloads(details) {
+  const formData = details.requestBody?.formData;
+  if (formData) {
+    const posted = SAML_FIELDS.map((name) => formData[name]?.find(isFilled)).filter(isFilled);
+    if (posted.length > 0) return posted;
+  }
+
+  if (!SAML_FIELDS.some((name) => details.url.includes(`${name}=`))) return [];
+  const params = new URL(details.url).searchParams;
+  return SAML_FIELDS
+    .map((name) => params.getAll(name).find(isFilled))
+    .filter(isFilled)
+    // An unescaped "+" in a URL is read as a space, so restore it.
+    .map((payload) => payload.replace(/ /g, "+"));
 }
 
 // Versions before 0.3 kept captures on disk. Remove any that are left over.
@@ -18,22 +56,24 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.storage.local.remove("samlPayloadsWithTime");
 });
 
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== "clearCaptures") return;
+  enqueue(() => chrome.storage.session.remove("samlPayloadsWithTime")).then(
+    () => sendResponse({ ok: true }),
+    (err) => {
+      console.error("Failed to clear SAML captures:", err);
+      sendResponse({ ok: false });
+    }
+  );
+  return true;  // The response is sent asynchronously
+});
+
 chrome.webRequest.onBeforeRequest.addListener(
   function(details) {
-    let captured = null;
-
-    if (details.method === "POST" && details.requestBody) {
-      const formData = details.requestBody.formData;
-      if (formData && (formData.SAMLRequest || formData.SAMLResponse)) {
-        captured = formData.SAMLRequest ? formData.SAMLRequest[0] : formData.SAMLResponse[0];
-      }
-    } else if (details.url.includes("SAMLRequest=") || details.url.includes("SAMLResponse=")) {
-      const url = new URL(details.url);
-      captured = url.searchParams.get("SAMLRequest") || url.searchParams.get("SAMLResponse");
-    }
-
-    if (captured) {
-      saveCapture({ payload: captured, time: new Date().toLocaleString() });
+    const time = new Date().toLocaleString();
+    for (const payload of findPayloads(details)) {
+      enqueue(() => saveCapture({ payload, time }))
+        .catch((err) => console.warn("SAML capture not saved:", err));
     }
   },
   { urls: ["<all_urls>"] },

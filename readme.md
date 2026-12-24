@@ -7,15 +7,17 @@ SAML Inspector is a Chrome Extension that captures and decodes SAMLRequest and S
 - Captures SAMLRequest and SAMLResponse from:
   - URLs with `SAMLRequest=` or `SAMLResponse=`
   - HTTP POST body parameters
-- Lists all captured payloads with timestamps
+- Lists captured payloads with timestamps, newest first
 - Decodes and pretty-prints SAML XML, including compressed messages sent in URLs
 - Provides navigation (Next, Previous) through captured payloads
 - Allows expanding and collapsing the SAML XML view
-- One-click Copy Payload button
+- Copies the XML exactly as sent, or the original Base64
 - Clear All button to reset capture history
 - Fully self-contained in the popup (no DevTools panel required)
 
 ## Installation (Developer Mode)
+
+Requires Chrome 112 or later.
 
 1. Clone or download this repository.
 2. Open Chrome and go to `chrome://extensions/`.
@@ -34,6 +36,7 @@ SAML Inspector is a Chrome Extension that captures and decodes SAMLRequest and S
 
 - `background.js` – Captures SAML data via webRequest API
 - `manifest.json` – Chrome extension configuration
+- `saml.js` – SAML decoding shared by the background script and popup
 - `popup.html` – Popup user interface layout
 - `popup.js` – Popup logic and event handling
 
@@ -48,7 +51,7 @@ SAML Inspector is a Chrome Extension that captures and decodes SAMLRequest and S
 
 - Captured SAML messages stay in your browser. The extension does not send them anywhere.
 - Captures are held in memory, not written to disk by the extension. They are cleared when you close the browser, reload or disable the extension, or click **Clear All**.
-- Only the 50 most recent captures are kept.
+- Only the 50 most recent captures are kept, or fewer if they are very large. Messages over about 1 MB, and data that doesn't decode to SAML, are ignored.
 - SAML messages can contain personal data and valid login assertions. Take care when copying or sharing them.
 
 ## Roadmap

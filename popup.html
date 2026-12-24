@@ -24,6 +24,11 @@
       overflow: auto;
     }
 
+    #payloadList {
+      max-height: 150px;
+      overflow-y: auto;
+    }
+
     li {
       cursor: pointer;
       padding: 5px;
@@ -46,10 +51,12 @@
   <div id="timestamp">No captures yet.</div>
   <div id="payload">Waiting for captures...</div>
   <div id="currentLabel" style="font-size: 0.9em; color: #555; margin-top: 10px;"></div>
-  <button id="copyBtn" style="margin-top: 10px;">Copy Payload</button>
+  <button id="copyXmlBtn">Copy XML</button>
+  <button id="copyOriginalBtn">Copy Original Base64</button>
   <button id="clearBtn">Clear All</button>
   <button id="prevBtn">Previous</button>
   <button id="nextBtn">Next</button>
+  <script src="saml.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>
