@@ -17,6 +17,9 @@ async function saveCapture(entry) {
   if (!isSamlXml(await decodeSaml(entry.payload))) return;
 
   const { samlPayloadsWithTime } = await chrome.storage.session.get({ samlPayloadsWithTime: [] });
+  // A redirected request is reported again under the same ID.
+  if (samlPayloadsWithTime.some((saved) => saved.requestId === entry.requestId && saved.payload === entry.payload)) return;
+
   let updated = samlPayloadsWithTime.concat([entry]).slice(-MAX_CAPTURES);
 
   while (true) {
@@ -72,7 +75,7 @@ chrome.webRequest.onBeforeRequest.addListener(
   function(details) {
     const time = new Date().toLocaleString();
     for (const payload of findPayloads(details)) {
-      enqueue(() => saveCapture({ payload, time }))
+      enqueue(() => saveCapture({ id: crypto.randomUUID(), requestId: details.requestId, payload, time }))
         .catch((err) => console.warn("SAML capture not saved:", err));
     }
   },

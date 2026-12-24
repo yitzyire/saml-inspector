@@ -1,141 +1,164 @@
-let currentIndex = 0;
-let payloadsWithTime = [];
-let renderId = 0;  // Identifies the latest render, since decoding is asynchronous
+let captures = [];
+let selectedId = null;  // The capture being viewed
 let currentXml = null;  // The displayed message exactly as sent, or null if there is none
-let list;  // Declare globally so all functions can access it
+let renderId = 0;  // Identifies the latest render, since decoding is asynchronous
+
+const byId = (id) => document.getElementById(id);
 
 function prettyPrintXml(xml) {
   const PADDING = '  ';
   const MAX_INDENT = 50;  // Keeps deeply nested input from growing without bound
-  const reg = /(>)(<)(\/*)/g;
-  let xmlFormatted = '';
-  let pad = 0;
+  const lines = [];
+  let depth = 0;
 
-  xml = xml.replace(reg, '$1\r\n$2$3');
-  xml.split('\r\n').forEach((node) => {
-    let indent = 0;
-    // Look for a closing tag only after the last inner ">", which stays fast on very long lines.
-    const tailStart = node.lastIndexOf('>', node.length - 2) + 1;
-    const closeTag = tailStart + node.slice(tailStart).search(/<\/\w/);
-    if (node.endsWith('>') && closeTag > 0 && closeTag >= tailStart) indent = 0;
-    else if (node.match(/^<\/\w/)) pad = Math.max(pad - 1, 0);
-    else if (node.match(/^<\w[^>]*[^\/]>.*$/)) indent = 1;
+  // Start a new line only between adjacent tags, so line breaks inside values are left alone.
+  for (const node of xml.split(/(?<=>)(?=<)/)) {
+    const opened = (node.match(/<[A-Za-z_][^<>]*>/g) || []).filter((tag) => !tag.endsWith('/>')).length;
+    let closed = (node.match(/<\/[^<>]*>/g) || []).length;
 
-    const padding = PADDING.repeat(Math.min(pad, MAX_INDENT));
-    xmlFormatted += padding + node + '\r\n';
-    pad += indent;
-  });
-
-  return xmlFormatted.trim();
-}
-
-function updatePayloadList() {
-  if (!list) {
-    console.error("Payload list element is not ready yet.");
-    return;
+    if (closed > 0 && node.startsWith('</')) {
+      depth = Math.max(depth - 1, 0);
+      closed--;
+    }
+    lines.push(PADDING.repeat(Math.min(depth, MAX_INDENT)) + node);
+    depth = Math.max(depth + opened - closed, 0);
   }
 
-  chrome.storage.session.get({ samlPayloadsWithTime: [] }, (result) => {
-    payloadsWithTime = result.samlPayloadsWithTime;
-    currentIndex = Math.max(payloadsWithTime.length - 1, 0);  // Newest capture is last
-    list.innerHTML = '';
-    payloadsWithTime.forEach((entry, index) => {
-      const item = document.createElement("li");
-      const timeLabel = entry.time || "Unknown time";
-      item.textContent = `Payload ${index + 1} @ ${timeLabel}`;
-      item.addEventListener("click", () => {
-        currentIndex = index;
-        renderCurrent();
-      });
-      list.prepend(item);  // Newest first
-    });
-    renderCurrent();
+  return lines.join('\r\n').trim();
+}
+
+function selectedIndex() {
+  return captures.findIndex((entry) => entry.id === selectedId);
+}
+
+function select(id) {
+  selectedId = id;
+  renderCurrent();
+}
+
+function step(offset) {
+  if (captures.length === 0) return;
+  select(captures[(selectedIndex() + offset + captures.length) % captures.length].id);
+}
+
+async function refresh() {
+  const { samlPayloadsWithTime } = await chrome.storage.session.get({ samlPayloadsWithTime: [] });
+  captures = samlPayloadsWithTime;
+  // Keep the current selection; otherwise show the newest capture, which is last.
+  if (selectedIndex() === -1) selectedId = captures.at(-1)?.id ?? null;
+  renderList();
+  renderCurrent();
+}
+
+function renderList() {
+  const list = byId("payloadList");
+  const scrollTop = list.scrollTop;
+  const focusedId = list.contains(document.activeElement) ? document.activeElement.dataset.id : null;
+
+  const rows = captures.map((entry, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.id = entry.id;
+    button.textContent = `Payload ${index + 1} @ ${entry.time}`;
+    button.addEventListener("click", () => select(entry.id));
+    const item = document.createElement("li");
+    item.append(button);
+    return item;
   });
+  list.replaceChildren(...rows.reverse());  // Newest first
+
+  // Rebuilding the list resets these, so put them back.
+  list.scrollTop = scrollTop;
+  if (focusedId) list.querySelector(`[data-id="${focusedId}"]`)?.focus({ preventScroll: true });
 }
 
 async function renderCurrent() {
   const thisRender = ++renderId;
-  const timestampDiv = document.getElementById("timestamp");
-  const payloadDiv = document.getElementById("payload");
-  const nextBtn = document.getElementById("nextBtn");
-  const currentLabel = document.getElementById("currentLabel");
+  const index = selectedIndex();
+  const entry = captures[index];
+  let xml = null;
+  let text = "Waiting for captures...";
 
-  if (payloadsWithTime.length > 0) {
-    const { payload, time } = payloadsWithTime[currentIndex];
-    let xml = null;
-    let text;
+  if (entry) {
     try {
-      xml = await decodeSaml(payload);
+      xml = await decodeSaml(entry.payload);
       text = prettyPrintXml(xml);
     } catch (e) {
       text = "Failed to decode SAML: " + e.message;
     }
     if (thisRender !== renderId) return;  // Another capture was selected meanwhile
-
-    timestampDiv.textContent = `Captured at: ${time}`;
-    payloadDiv.textContent = text;
-    currentXml = xml;
-    currentLabel.textContent = `Payload ${currentIndex + 1} @ ${time}`;
-
-    nextBtn.disabled = payloadsWithTime.length <= 1;
-    nextBtn.textContent = nextBtn.disabled ? "No More Captures" : "Next";
-  } else {
-    timestampDiv.textContent = "No captures yet.";
-    payloadDiv.textContent = "Waiting for captures...";
-    currentXml = null;
-    nextBtn.disabled = true;
-    nextBtn.textContent = "No Captures";
-    currentLabel.textContent = "";
   }
 
-  document.getElementById("copyXmlBtn").disabled = currentXml === null;
-  document.getElementById("copyOriginalBtn").disabled = payloadsWithTime.length === 0;
+  currentXml = xml;
+  byId("payload").textContent = text;
+  byId("timestamp").textContent = entry ? `Captured at: ${entry.time}` : "No captures yet.";
+  byId("currentLabel").textContent = entry ? `Payload ${index + 1} @ ${entry.time}` : "";
+
+  for (const button of byId("payloadList").querySelectorAll("button")) {
+    if (button.dataset.id === selectedId) button.setAttribute("aria-current", "true");
+    else button.removeAttribute("aria-current");
+  }
+
+  byId("copyXmlBtn").disabled = xml === null;
+  byId("copyOriginalBtn").disabled = !entry;
+  byId("clearBtn").disabled = !entry;
+  byId("prevBtn").disabled = captures.length <= 1;
+  byId("nextBtn").disabled = captures.length <= 1;
 }
 
-function copyText(text) {
-  navigator.clipboard.writeText(text).catch((err) => {
+function toggleExpanded() {
+  const expanded = byId("payload").classList.toggle("expanded");
+  byId("expandBtn").setAttribute("aria-expanded", String(expanded));
+  byId("expandBtn").textContent = expanded ? "Collapse XML" : "Expand XML";
+}
+
+function showStatus(text) {
+  const status = byId("status");
+  status.textContent = text;
+  clearTimeout(showStatus.timer);
+  showStatus.timer = setTimeout(() => { status.textContent = ""; }, 2000);
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showStatus("Copied");
+  } catch (err) {
     console.error("Failed to copy:", err);
-  });
+    showStatus("Copy failed");
+  }
+}
+
+async function clearAll() {
+  try {
+    // The background script clears storage, so a save in progress can't undo it.
+    const response = await chrome.runtime.sendMessage({ type: "clearCaptures" });
+    if (!response?.ok) throw new Error("the background script could not clear storage");
+  } catch (err) {
+    console.error("Failed to clear:", err);
+    showStatus("Clear failed");
+  }
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  list = document.getElementById("payloadList");
-  const clearBtn = document.getElementById("clearBtn");
-
-  clearBtn.addEventListener("click", () => {
-    // The background script clears storage, so a save in progress can't undo it.
-    chrome.runtime.sendMessage({ type: "clearCaptures" }, () => {
-      if (chrome.runtime.lastError) console.error("Failed to clear:", chrome.runtime.lastError.message);
-      updatePayloadList();
-    });
-  });
-
-  updatePayloadList();
-
-  document.getElementById("nextBtn").addEventListener("click", () => {
-    if (payloadsWithTime.length > 0) {
-      currentIndex = (currentIndex + 1) % payloadsWithTime.length;
-      renderCurrent();
-    }
-  });
-
-  document.getElementById("prevBtn").addEventListener("click", () => {
-    if (payloadsWithTime.length > 0) {
-      currentIndex = (currentIndex - 1 + payloadsWithTime.length) % payloadsWithTime.length;
-      renderCurrent();
-    }
-  });
-
-  document.getElementById("payload").addEventListener("click", () => {
-    document.getElementById("payload").classList.toggle('expanded');
-  });
+  byId("prevBtn").addEventListener("click", () => step(-1));
+  byId("nextBtn").addEventListener("click", () => step(1));
+  byId("payload").addEventListener("click", toggleExpanded);
+  byId("expandBtn").addEventListener("click", toggleExpanded);
+  byId("clearBtn").addEventListener("click", clearAll);
 
   // The displayed XML is reformatted, which would break its signature, so copy what was sent.
-  document.getElementById("copyXmlBtn").addEventListener("click", () => {
+  byId("copyXmlBtn").addEventListener("click", () => {
     if (currentXml !== null) copyText(currentXml);
   });
-
-  document.getElementById("copyOriginalBtn").addEventListener("click", () => {
-    if (payloadsWithTime.length > 0) copyText(payloadsWithTime[currentIndex].payload);
+  byId("copyOriginalBtn").addEventListener("click", () => {
+    const entry = captures[selectedIndex()];
+    if (entry) copyText(entry.payload);
   });
+
+  // Show new captures, and clears, while the popup is open.
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "session" && changes.samlPayloadsWithTime) refresh();
+  });
+  refresh();
 });

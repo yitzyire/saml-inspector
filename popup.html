@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <title>SAML Inspector</title>
   <style>
-    body { font-family: sans-serif; padding: 10px; width: 500px; height: 600px; overflow: auto; }
+    body { font-family: sans-serif; box-sizing: border-box; margin: 0; padding: 10px; width: 520px; height: 600px; overflow: auto; }
 
     #payload {
       white-space: pre-wrap;
@@ -25,21 +25,41 @@
     }
 
     #payloadList {
+      list-style: none;
+      margin: 0;
+      padding: 0;
       max-height: 150px;
       overflow-y: auto;
     }
 
-    li {
-      cursor: pointer;
+    #payloadList button {
+      display: block;
+      width: 100%;
+      box-sizing: border-box;
+      margin: 0 0 5px;
       padding: 5px;
+      border: 0;
+      border-left: 4px solid transparent;
       border-radius: 3px;
-      margin-bottom: 5px;
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
       background-color: #e6f7ff;
       transition: background-color 0.2s;
     }
 
-    li:hover {
+    #payloadList button:hover {
       background-color: #d0f0ff;
+    }
+
+    #payloadList button[aria-current] {
+      background-color: #b3e0ff;
+      border-left-color: #0066cc;
+    }
+
+    #payloadList button:focus-visible {
+      outline: 2px solid #0066cc;
+      outline-offset: -2px;
     }
 
     button { margin: 10px 5px 20px 0; }
@@ -51,11 +71,13 @@
   <div id="timestamp">No captures yet.</div>
   <div id="payload">Waiting for captures...</div>
   <div id="currentLabel" style="font-size: 0.9em; color: #555; margin-top: 10px;"></div>
+  <button id="expandBtn" aria-expanded="false" aria-controls="payload">Expand XML</button>
   <button id="copyXmlBtn">Copy XML</button>
   <button id="copyOriginalBtn">Copy Original Base64</button>
   <button id="clearBtn">Clear All</button>
   <button id="prevBtn">Previous</button>
   <button id="nextBtn">Next</button>
+  <span id="status" role="status"></span>
   <script src="saml.js"></script>
   <script src="popup.js"></script>
 </body>
